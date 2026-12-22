@@ -279,7 +279,7 @@ fn spawn_reader(mut read_half: UnixStream, pending: Pending, qt_thread: cxx_qt::
                         _ => (false, false, false),
                     };
                     state.as_mut().auth_message(QString::from(message.as_str()), is_error, response_required, echo_response);
-                    if !response_required {
+                    if !response_required && state.as_ref().rust().state == STATE_AUTHENTICATING {
                         // greetd blocks until every auth_message (including info/error)
                         // is answered with post_auth_message_response.
                         let payload = serde_json::json!({ "type": "post_auth_message_response" });

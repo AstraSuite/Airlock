@@ -223,11 +223,17 @@ Item {
         const typedPassword = root.passwordBuffer.length > 0 ? root.passwordBuffer : root.pendingPassword;
 
         if (Greetd.state === GreetdState.Authenticating) {
-            root.waitingForPassword = false;
-            root.authMethod = "password";
-            root.passwordBuffer = "";
-            root.pendingPassword = "";
-            Greetd.respond(typedPassword);
+            if (root.waitingForPassword) {
+                root.waitingForPassword = false;
+                root.authMethod = "password";
+                root.passwordBuffer = "";
+                root.pendingPassword = "";
+                Greetd.respond(typedPassword);
+            } else {
+                // Biometric auth is still in flight; hold the password until greetd asks for it.
+                root.pendingPassword = typedPassword;
+                root.passwordBuffer = "";
+            }
         } else {
             if (root._user) {
                 if (Greetd.state !== GreetdState.Inactive) {
