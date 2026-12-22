@@ -13,6 +13,7 @@ Item {
 
     property string buffer: ""
     property string placeholderText: qsTr("Enter your password")
+    property string authenticatingText: qsTr("Authenticating...")
     property bool authenticating: false
     readonly property alias placeholder: placeholder
     readonly property alias placeholderWidth: nonAnimPlaceholder.width
@@ -57,7 +58,7 @@ Item {
 
     TextMetrics {
         id: nonAnimPlaceholder
-        text: root.authenticating ? qsTr("Authenticating...") : root.placeholderText
+        text: root.authenticating ? root.authenticatingText : root.placeholderText
         font: placeholder.font
     }
 

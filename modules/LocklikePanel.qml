@@ -22,6 +22,8 @@ Item {
     property string stateMsg: ""
     property bool   authFailed: false
     property string pendingPassword: ""
+    property string authMethod: ""
+    property bool   waitingForPassword: false
     property bool   testSimulating: false
     property int    testAuthDelay: 2500
     property int currentSessionIndex: SessionDiscovery.defaultIndex
@@ -113,9 +115,13 @@ Item {
         if (event.key === Qt.Key_Escape) {
             if (passwordBuffer.length > 0) {
                 passwordBuffer = "";
+            } else if (Greetd.available && Greetd.state === GreetdState.Authenticating) {
+                Greetd.cancelSession();
+                root._resetAuthState();
+                stateMsgComponent.clear();
             } else {
                 if (Greetd.available) Greetd.cancelSession();
-                root.pendingPassword = "";
+                root._resetAuthState();
                 root.dismissed();
             }
             event.accepted = true;
@@ -148,6 +154,48 @@ Item {
         }
     }
 
+    function _detectAuthMethod(msg) {
+        const lower = (msg || "").toLowerCase();
+        if (lower.includes("finger") || lower.includes("fprint") || lower.includes("swipe"))
+            return "fingerprint";
+        if (lower.includes("face") || lower.includes("facial") || lower.includes("howdy") || lower.includes("visage") || lower.includes("camera"))
+            return "face";
+        return "";
+    }
+
+    function _isBiometricFailure(msg) {
+        const lower = (msg || "").toLowerCase();
+        return lower.includes("failed")
+            || lower.includes("not recogn")
+            || lower.includes("no match")
+            || lower.includes("timed out")
+            || lower.includes("timeout")
+            || lower.includes("no face")
+            || lower.includes("unknown error")
+            || lower.includes("denied")
+            || lower.includes("unable");
+    }
+
+    function _resetAuthState() {
+        root.pendingPassword = "";
+        root.waitingForPassword = false;
+        root.authMethod = "";
+    }
+
+    function _failureMessage() {
+        if (root.authMethod === "fingerprint")
+            return qsTr("Fingerprint not recognised. Please try again or use password.");
+        if (root.authMethod === "face")
+            return qsTr("Face not recognised. Please try again or use password.");
+        if (Greetd.hasFingerprint && Greetd.hasFaceAuth)
+            return qsTr("Incorrect password. Please try again or use fingerprint or face.");
+        if (Greetd.hasFingerprint)
+            return qsTr("Incorrect password. Please try again or use fingerprint.");
+        if (Greetd.hasFaceAuth)
+            return qsTr("Incorrect password. Please try again or use face.");
+        return qsTr("Incorrect password. Please try again.");
+    }
+
     function _submit() {
         stateMsgComponent.clear();
         authFailed = false;
@@ -161,12 +209,31 @@ Item {
         }
 
         if (root.passwordBuffer.length === 0 && root.pendingPassword.length === 0) {
+            // Empty Enter triggers biometric auth (face/fingerprint) when configured in PAM
+            if (!Greetd.hasBiometrics || Greetd.state === GreetdState.Authenticating) {
+                return;
+            }
+            if (root._user) {
+                if (Greetd.state !== GreetdState.Inactive) {
+                    Greetd.cancelSession();
+                }
+                root.waitingForPassword = false;
+                root.authMethod = Greetd.hasFaceAuth ? "face" : "fingerprint";
+                stateMsgComponent.showInfo(
+                    root.authMethod === "face"
+                        ? qsTr("Scanning face…")
+                        : qsTr("Place your finger on the reader…")
+                );
+                Greetd.createSession(root._user.username);
+            }
             return;
         }
 
         const typedPassword = root.passwordBuffer.length > 0 ? root.passwordBuffer : root.pendingPassword;
 
         if (Greetd.state === GreetdState.Authenticating) {
+            root.waitingForPassword = false;
+            root.authMethod = "password";
             root.passwordBuffer = "";
             root.pendingPassword = "";
             Greetd.respond(typedPassword);
@@ -175,6 +242,8 @@ Item {
                 if (Greetd.state !== GreetdState.Inactive) {
                     Greetd.cancelSession();
                 }
+                root.waitingForPassword = false;
+                root.authMethod = Greetd.hasFaceAuth ? "face" : (Greetd.hasFingerprint ? "fingerprint" : "password");
                 root.pendingPassword = typedPassword;
                 root.passwordBuffer = "";
                 Greetd.createSession(root._user.username);
@@ -201,7 +270,8 @@ Item {
     }
 
     function handleAuthFailure(rawMsg) {
-        root.pendingPassword = "";
+        const failureMsg = root._failureMessage();
+        root._resetAuthState();
         root.passwordBuffer = "";
         root.authFailed = true;
 
@@ -209,23 +279,46 @@ Item {
             Greetd.cancelSession();
         }
 
-        stateMsgComponent.triggerFailure(qsTr("Incorrect password. Please try again."));
+        stateMsgComponent.triggerFailure(failureMsg);
     }
 
     Connections {
         target: Greetd
         function onAuthMessage(message, error, responseRequired, echoResponse) {
-            if (responseRequired && root.pendingPassword.length > 0) {
-                const pass = root.pendingPassword;
-                root.pendingPassword = "";
-                Greetd.respond(pass);
+            if (responseRequired) {
+                if (root.pendingPassword.length > 0) {
+                    root.waitingForPassword = false;
+                    root.authMethod = "password";
+                    const pass = root.pendingPassword;
+                    root.pendingPassword = "";
+                    Greetd.respond(pass);
+                } else {
+                    root.waitingForPassword = true;
+                    root.authMethod = "password";
+                    if (!stateMsgComponent.msg) {
+                        stateMsgComponent.showInfo(message && message.trim().length > 0
+                            ? message
+                            : qsTr("Enter your password to continue."));
+                    }
+                }
+                return;
+            }
+
+            const detected = root._detectAuthMethod(message);
+            if (detected.length > 0) {
+                root.authMethod = detected;
+            }
+            if (error || root._isBiometricFailure(message)) {
+                stateMsgComponent.triggerFailure(message);
+            } else if (message && message.trim().length > 0) {
+                stateMsgComponent.showInfo(message);
             }
         }
         function onAuthFailure(message) {
             root.handleAuthFailure(message);
         }
         function onReadyToLaunch() {
-            root.pendingPassword = "";
+            root._resetAuthState();
             stateMsgComponent.showInfo(qsTr("Starting session…"));
             root.authFailed = false;
             const s = root._session;
@@ -419,10 +512,24 @@ Item {
                     Layout.alignment: Qt.AlignHCenter
                     buffer: root.passwordBuffer
                     authenticating: root.testSimulating
-                                 || Greetd.state === GreetdState.Authenticating
+                                 || (Greetd.state === GreetdState.Authenticating && !root.waitingForPassword)
                                  || Greetd.state === GreetdState.Launching
                     authFailed: root.authFailed
-                    authPrompt: ""
+                    authMethod: root.authMethod
+                    allowEmptySubmit: Greetd.hasBiometrics
+                    hasFaceAuth: Greetd.hasFaceAuth
+                    hasFingerprint: Greetd.hasFingerprint
+                    authPrompt: {
+                        if (root.waitingForPassword)
+                            return "";
+                        if (Greetd.hasFaceAuth && Greetd.hasFingerprint)
+                            return qsTr("Password or Enter for bio");
+                        if (Greetd.hasFaceAuth)
+                            return qsTr("Password or Enter for face");
+                        if (Greetd.hasFingerprint)
+                            return qsTr("Password or Enter for fingerprint");
+                        return "";
+                    }
                     centerWidth: 420
                     onSubmitted: root._submit()
                 }
@@ -506,7 +613,7 @@ Item {
                 }
             }
             root.passwordBuffer = "";
-            root.pendingPassword = "";
+            root._resetAuthState();
             root.stateMsg = "";
             root.authFailed = false;
             root._cancelSimulation();
