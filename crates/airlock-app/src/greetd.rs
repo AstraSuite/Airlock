@@ -18,6 +18,9 @@ pub mod ffi {
         #[qml_element]
         #[qml_singleton]
         #[qproperty(bool, available, READ, CONSTANT)]
+        #[qproperty(bool, has_fingerprint, READ, CONSTANT, cxx_name = "hasFingerprint")]
+        #[qproperty(bool, has_face_auth, READ, CONSTANT, cxx_name = "hasFaceAuth")]
+        #[qproperty(bool, has_biometrics, READ, CONSTANT, cxx_name = "hasBiometrics")]
         #[qproperty(i32, state, READ, NOTIFY)]
         #[qproperty(QString, user, READ, NOTIFY)]
         type Greetd = super::GreetdRust;
@@ -69,9 +72,11 @@ pub mod ffi {
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
@@ -98,6 +103,9 @@ type Pending = Arc<Mutex<VecDeque<Request>>>;
 
 pub struct GreetdRust {
     available: bool,
+    has_fingerprint: bool,
+    has_face_auth: bool,
+    has_biometrics: bool,
     state: i32,
     user: QString,
     write_half: Option<UnixStream>,
@@ -108,10 +116,91 @@ impl Default for GreetdRust {
     fn default() -> Self {
         Self {
             available: false,
+            has_fingerprint: false,
+            has_face_auth: false,
+            has_biometrics: false,
             state: STATE_INACTIVE,
             user: QString::default(),
             write_half: None,
             pending: Pending::default(),
+        }
+    }
+}
+
+/// Scans `/etc/pam.d/<service>` (recursively following `include`/`substack`
+/// directives) for active `auth` lines referencing `pam_fprintd` or face auth
+/// modules (`pam_howdy`, `pam_visage`).
+fn detect_pam_biometrics(service: &str) -> (bool, bool) {
+    let mut visited = HashSet::new();
+    let mut has_fprint = false;
+    let mut has_face = false;
+    scan_pam_file(service, &mut visited, &mut has_fprint, &mut has_face);
+    (has_fprint, has_face)
+}
+
+fn scan_pam_file(
+    service: &str,
+    visited: &mut HashSet<String>,
+    has_fprint: &mut bool,
+    has_face: &mut bool,
+) {
+    if !visited.insert(service.to_string()) {
+        return;
+    }
+    let path = Path::new("/etc/pam.d").join(service);
+    let Ok(contents) = fs::read_to_string(&path) else {
+        return;
+    };
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(pam_type) = parts.next() else {
+            continue;
+        };
+        // Strip optional leading '-' (ignore missing module)
+        if pam_type.trim_start_matches('-') != "auth" {
+            continue;
+        }
+        let Some(control) = parts.next() else {
+            continue;
+        };
+        // Handle bracketed control syntax: [success=1 default=ignore]
+        let module = if control.starts_with('[') {
+            let mut m = control;
+            while !m.ends_with(']') {
+                match parts.next() {
+                    Some(next) => m = next,
+                    None => break,
+                }
+            }
+            match parts.next() {
+                Some(next) => next,
+                None => continue,
+            }
+        } else {
+            match parts.next() {
+                Some(next) => next,
+                None => continue,
+            }
+        };
+
+        if control == "include" || control == "substack" {
+            scan_pam_file(module, visited, has_fprint, has_face);
+            continue;
+        }
+
+        let module_name = Path::new(module)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(module);
+
+        if module_name.contains("pam_fprintd") {
+            *has_fprint = true;
+        } else if module_name.contains("pam_howdy") || module_name.contains("pam_visage") {
+            *has_face = true;
         }
     }
 }
@@ -190,6 +279,12 @@ fn spawn_reader(mut read_half: UnixStream, pending: Pending, qt_thread: cxx_qt::
                         _ => (false, false, false),
                     };
                     state.as_mut().auth_message(QString::from(message.as_str()), is_error, response_required, echo_response);
+                    if !response_required && state.as_ref().rust().state == STATE_AUTHENTICATING {
+                        // greetd blocks until every auth_message (including info/error)
+                        // is answered with post_auth_message_response.
+                        let payload = serde_json::json!({ "type": "post_auth_message_response" });
+                        state.as_mut().send(Request::Respond, payload);
+                    }
                 })
             }
             "error" => {
@@ -214,7 +309,15 @@ fn spawn_reader(mut read_half: UnixStream, pending: Pending, qt_thread: cxx_qt::
 }
 
 impl cxx_qt::Initialize for ffi::Greetd {
-    fn initialize(self: Pin<&mut Self>) {
+    fn initialize(mut self: Pin<&mut Self>) {
+        let (has_fprint, has_face) = detect_pam_biometrics("greetd");
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.has_fingerprint = has_fprint;
+            rust.has_face_auth = has_face;
+            rust.has_biometrics = has_fprint || has_face;
+        }
+
         let Ok(sock_path) = std::env::var("GREETD_SOCK") else {
             return;
         };

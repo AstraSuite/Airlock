@@ -3,6 +3,10 @@
 
 auth       required     pam_securetty.so
 auth       requisite    pam_nologin.so
+# Optional biometric authentication (press Enter with an empty password to trigger):
+#auth      sufficient   pam_howdy.so
+#auth      sufficient   pam_visage.so
+#auth      sufficient   pam_fprintd.so
 auth       include      system-local-login
 auth       optional     pam_gnome_keyring.so
 

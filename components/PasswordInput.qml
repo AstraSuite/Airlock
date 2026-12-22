@@ -16,6 +16,10 @@ StyledRect {
     property bool authenticating: false
     property bool authFailed: false
     property string authPrompt: ""
+    property string authMethod: ""
+    property bool allowEmptySubmit: false
+    property bool hasFaceAuth: false
+    property bool hasFingerprint: false
     property int centerWidth: 360
 
     signal submitted()
@@ -98,7 +102,18 @@ StyledRect {
 
             MaterialIcon {
                 anchors.centerIn: parent
-                text: "lock"
+                text: {
+                    if (root.authMethod === "fingerprint")
+                        return "fingerprint";
+                    if (root.authMethod === "face")
+                        return "face";
+                    if (root.hasFaceAuth)
+                        return "face";
+                    if (root.hasFingerprint)
+                        return "fingerprint";
+                    return "lock";
+                }
+                fill: text === "face"
                 color: root.authFailed ? Colours.palette.m3error : Colours.palette.m3onSurfaceVariant
                 fontStyle.pointSize: 16
                 opacity: root.authenticating ? 0 : 1
@@ -116,6 +131,13 @@ StyledRect {
             Layout.fillHeight: true
             buffer: root.buffer
             placeholderText: root.authPrompt.length > 0 ? root.authPrompt : qsTr("Enter your password")
+            authenticatingText: {
+                if (root.authMethod === "face")
+                    return qsTr("Scanning face...");
+                if (root.authMethod === "fingerprint")
+                    return qsTr("Touch fingerprint sensor...");
+                return qsTr("Authenticating...");
+            }
             authenticating: root.authenticating
         }
 
@@ -145,10 +167,10 @@ StyledRect {
 
                 StateLayer {
                     id: enterMouse
-                    color: Colours.palette.m3onPrimary
-                    disabled: root.buffer.length === 0
+                    color: root.buffer.length > 0 ? Colours.palette.m3onPrimary : Colours.palette.m3onSurfaceVariant
+                    disabled: root.buffer.length === 0 && !root.allowEmptySubmit
                     onClicked: {
-                        if (root.buffer.length > 0) root.submitted();
+                        if (root.buffer.length > 0 || root.allowEmptySubmit) root.submitted();
                     }
                 }
             }
