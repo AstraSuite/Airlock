@@ -113,6 +113,57 @@ fn generate_qrc(repo_root: &Path, out_dir: &Path, baked_shaders: &[(String, Path
     qrc_path
 }
 
+/// Generates `OUT_DIR/bundled_schemes.rs` from `assets/schemes` (vendored
+/// Caelestia presets, see assets/schemes/NOTICE.md): one
+/// `(name, flavour, mode, include_str!(path))` tuple per `<mode>.txt`, so
+/// the presets are compiled into the binary and the -bin package needs
+/// nothing on disk at runtime.
+fn generate_bundled_schemes(repo_root: &Path, out_dir: &Path) {
+    let schemes_dir = repo_root.join("assets/schemes");
+    let mut entries: Vec<(String, String, String, PathBuf)> = Vec::new();
+    if let Ok(names) = fs::read_dir(&schemes_dir) {
+        for name in names.flatten() {
+            let name_path = name.path();
+            if !name_path.is_dir() {
+                continue;
+            }
+            let scheme_name = name.file_name().to_string_lossy().to_string();
+            if let Ok(flavours) = fs::read_dir(&name_path) {
+                for flavour in flavours.flatten() {
+                    let flavour_path = flavour.path();
+                    if !flavour_path.is_dir() {
+                        continue;
+                    }
+                    let flavour_name = flavour.file_name().to_string_lossy().to_string();
+                    if let Ok(modes) = fs::read_dir(&flavour_path) {
+                        for mode in modes.flatten() {
+                            let file_name = mode.file_name().to_string_lossy().to_string();
+                            let Some(mode_name) = file_name.strip_suffix(".txt") else { continue };
+                            entries.push((
+                                scheme_name.clone(),
+                                flavour_name.clone(),
+                                mode_name.to_string(),
+                                mode.path(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    entries.sort();
+
+    let mut rs = String::from("pub static BUNDLED_SCHEMES: &[(&str, &str, &str, &str)] = &[\n");
+    for (name, flavour, mode, path) in &entries {
+        rs.push_str(&format!(
+            "    ({name:?}, {flavour:?}, {mode:?}, include_str!({:?})),\n",
+            path.display().to_string()
+        ));
+    }
+    rs.push_str("];\n");
+    fs::write(out_dir.join("bundled_schemes.rs"), rs).expect("failed to write generated bundled_schemes.rs");
+}
+
 /// Version from the latest `vX.Y.Z` tag, else the commit date as 0.YYYYMMDD.
 /// `AIRLOCK_VERSION` overrides both, for builds from a tarball with no `.git`
 /// (e.g. the AUR package sets it to `$pkgver`).
@@ -153,12 +204,14 @@ fn main() {
 
     let baked_shaders = bake_blob_shaders(&repo_root, &out_dir);
     let qrc_path = generate_qrc(&repo_root, &out_dir, &baked_shaders);
+    generate_bundled_schemes(&repo_root, &out_dir);
 
     println!("cargo:rerun-if-changed={}", repo_root.join("shell.qml").display());
     for dir in ["components", "modules", "services"] {
         println!("cargo:rerun-if-changed={}", repo_root.join(dir).display());
     }
     println!("cargo:rerun-if-changed={}", repo_root.join("native").display());
+    println!("cargo:rerun-if-changed={}", repo_root.join("assets/schemes").display());
 
     let builder = CxxQtBuilder::new_qml_module(QmlModule::new("Astra.Airlock"))
         .files([

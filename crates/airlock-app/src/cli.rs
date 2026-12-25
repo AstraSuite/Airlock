@@ -152,10 +152,24 @@ fn sync_scheme() -> i32 {
     // syncs first and on its own.
     let kiite_synced = sync_kiite(&user, &home);
 
-    let cache_home = format!("{home}/.cache");
-    let config_home = format!("{home}/.config");
+    // The wallpaper doesn't depend on the scheme either; Caelestia writes
+    // the real path to path.txt and `current` is often a stale symlink.
+    let wallpaper_synced = caelestia_wallpaper_source(&home).is_some_and(|source| {
+        copy_into_store(&source, "/var/cache/astra-airlock/wallpapers", &user, true, "wallpaper") == 0
+    });
+    if wallpaper_synced {
+        println!("astra-airlock: synced wallpaper for user '{user}'");
+    }
 
-    let py_script = r#"import json, sys
+    // caelestia-cli is a compiled binary now; its scheme.json state file
+    // holds the same {name, flavour, mode, colours} it used to print.
+    let mut json_output = read_caelestia_scheme_file(&home).unwrap_or_default();
+    if json_output.is_empty() {
+        // Older Caelestia was python; ask its get_scheme() directly.
+        let cache_home = format!("{home}/.cache");
+        let config_home = format!("{home}/.config");
+
+        let py_script = r#"import json, sys
 try:
     from caelestia.utils.scheme import get_scheme
     s = get_scheme()
@@ -164,27 +178,27 @@ except Exception:
     sys.exit(1)
 "#;
 
-    let output = Command::new("env")
-        .arg(format!("HOME={home}"))
-        .arg(format!("USER={user}"))
-        .arg(format!("XDG_CACHE_HOME={cache_home}"))
-        .arg(format!("XDG_CONFIG_HOME={config_home}"))
-        .arg("python3")
-        .arg("-c")
-        .arg(py_script)
-        .output();
+        let output = Command::new("env")
+            .arg(format!("HOME={home}"))
+            .arg(format!("USER={user}"))
+            .arg(format!("XDG_CACHE_HOME={cache_home}"))
+            .arg(format!("XDG_CONFIG_HOME={config_home}"))
+            .arg("python3")
+            .arg("-c")
+            .arg(py_script)
+            .output();
 
-    let json_output = output
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
+        json_output = output
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+    }
     if json_output.is_empty() {
-        if kiite_synced {
-            return 0;
+        if !kiite_synced {
+            eprintln!("astra-airlock: error: failed to retrieve current scheme from caelestia for user '{user}'");
         }
-        eprintln!("astra-airlock: error: failed to retrieve current scheme from caelestia for user '{user}'");
-        return 1;
+        return if kiite_synced || wallpaper_synced { 0 } else { 1 };
     }
 
     let dynamic_dir = format!("/var/cache/astra-airlock/schemes/dynamic/{user}");
@@ -202,12 +216,33 @@ except Exception:
     }
     println!("astra-airlock: synced dynamic scheme for user '{user}' to {dynamic_dir}/");
 
-    let wallpaper_source = format!("{home}/.local/state/caelestia/wallpaper/current");
-    if is_file(&wallpaper_source) && copy_into_store(&wallpaper_source, "/var/cache/astra-airlock/wallpapers", &user, true, "wallpaper") == 0 {
-        println!("astra-airlock: synced wallpaper for user '{user}'");
-    }
-
     0
+}
+
+/// Reads caelestia's `scheme.json` state file. Only accepted when it parses
+/// as a JSON object with an object-valued "colours" key.
+fn read_caelestia_scheme_file(home: &str) -> Option<String> {
+    let text = fs::read_to_string(format!("{home}/.local/state/caelestia/scheme.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    match value.get("colours") {
+        Some(colours) if colours.is_object() => Some(text),
+        _ => None,
+    }
+}
+
+/// Where to copy `home`'s wallpaper from: the path caelestia writes to
+/// `wallpaper/path.txt` when it points at a regular file, else the legacy
+/// `wallpaper/current` symlink.
+fn caelestia_wallpaper_source(home: &str) -> Option<String> {
+    let path_txt = format!("{home}/.local/state/caelestia/wallpaper/path.txt");
+    if let Ok(text) = fs::read_to_string(&path_txt) {
+        let source = text.trim();
+        if is_file(source) {
+            return Some(source.to_string());
+        }
+    }
+    let current = format!("{home}/.local/state/caelestia/wallpaper/current");
+    is_file(&current).then_some(current)
 }
 
 /// Copies `user`'s KiiteShell palette and the `appearance` part of their
@@ -744,4 +779,77 @@ pub fn run() -> Action {
     }
 
     Action::Launch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("astra-airlock-test-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn wallpaper_source_prefers_path_txt() {
+        let home = test_dir("wall-path-txt");
+        let wall_dir = home.join(".local/state/caelestia/wallpaper");
+        fs::create_dir_all(&wall_dir).unwrap();
+        let target = home.join("real-wallpaper.mp4");
+        fs::write(&target, b"x").unwrap();
+        fs::write(wall_dir.join("path.txt"), target.to_str().unwrap()).unwrap();
+        assert_eq!(
+            caelestia_wallpaper_source(home.to_str().unwrap()),
+            Some(target.to_string_lossy().into_owned())
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn wallpaper_source_falls_back_to_current() {
+        let home = test_dir("wall-current");
+        let wall_dir = home.join(".local/state/caelestia/wallpaper");
+        fs::create_dir_all(&wall_dir).unwrap();
+        fs::write(wall_dir.join("path.txt"), home.join("missing.mp4").to_str().unwrap()).unwrap();
+        fs::write(wall_dir.join("current"), b"x").unwrap();
+        assert_eq!(
+            caelestia_wallpaper_source(home.to_str().unwrap()),
+            Some(wall_dir.join("current").to_string_lossy().into_owned())
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn wallpaper_source_none_when_absent() {
+        let home = test_dir("wall-none");
+        assert_eq!(caelestia_wallpaper_source(home.to_str().unwrap()), None);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn scheme_file_valid_json() {
+        let home = test_dir("scheme-valid");
+        let state_dir = home.join(".local/state/caelestia");
+        fs::create_dir_all(&state_dir).unwrap();
+        let text = r##"{"name":"nrand","flavour":"mocha","mode":"dark","colours":{"m3background":"#000"}}"##;
+        fs::write(state_dir.join("scheme.json"), text).unwrap();
+        assert_eq!(read_caelestia_scheme_file(home.to_str().unwrap()), Some(text.to_string()));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn scheme_file_missing_colours_or_invalid() {
+        let home = test_dir("scheme-invalid");
+        let state_dir = home.join(".local/state/caelestia");
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(state_dir.join("scheme.json"), r#"{"name":"nrand","colours":"nope"}"#).unwrap();
+        assert_eq!(read_caelestia_scheme_file(home.to_str().unwrap()), None);
+        fs::write(state_dir.join("scheme.json"), r#"{"name":"nrand"}"#).unwrap();
+        assert_eq!(read_caelestia_scheme_file(home.to_str().unwrap()), None);
+        fs::write(state_dir.join("scheme.json"), "not json").unwrap();
+        assert_eq!(read_caelestia_scheme_file(home.to_str().unwrap()), None);
+        let _ = fs::remove_dir_all(&home);
+    }
 }
