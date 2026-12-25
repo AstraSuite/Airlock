@@ -15,6 +15,8 @@ depends=(
 	'qt6-base'
 	'qt6-declarative'
 	'qt6-m3shapes-git'
+	'qt6-multimedia'
+	'qt6-multimedia-ffmpeg'
 )
 makedepends=('cargo' 'qt6-shadertools')
 optdepends=(

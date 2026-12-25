@@ -53,11 +53,11 @@ Rectangle {
         }
     }
 
-    Image {
+    WallpaperView {
         id: wallpaper
         anchors.fill: parent
         source: "file:///var/cache/astra-airlock/wallpapers/" + Colours.currentUser
-        fillMode: Image.PreserveAspectCrop
+        playing: opacity > 0 && visible
         visible: root.enabled
         opacity: root.wallpaperEnabled && !Colours.tty ? 1 : 0
         scale: root.panelVisible ? 1 : 1.02
@@ -76,11 +76,11 @@ Rectangle {
         }
     }
 
-    Image {
+    WallpaperView {
         id: wallpaperTop
         anchors.fill: parent
         source: "file:///var/cache/astra-airlock/wallpapers/" + Colours.currentUser
-        fillMode: Image.PreserveAspectCrop
+        playing: opacity > 0 && visible
         visible: true
         opacity: root.wallpaperEnabled && !wallpaper.active && !Colours.tty ? 1 : 0
         scale: root.panelVisible ? 1 : 1.02
