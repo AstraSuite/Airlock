@@ -1,9 +1,6 @@
 {
   lib,
-  stdenv,
   rustPlatform,
-  cmake,
-  ninja,
   pkg-config,
   qt6,
   m3shapes,
@@ -11,28 +8,8 @@
   symlinkJoin,
   writeShellScriptBin,
   material-symbols,
-}:
-let
-  m3shapesQml = stdenv.mkDerivation {
-    pname = "m3shapes-qml";
-    version = "unstable";
-    src = m3shapes;
-
-    nativeBuildInputs = [
-      cmake
-      ninja
-      pkg-config
-      qt6.wrapQtAppsHook
-    ];
-    buildInputs = [
-      qt6.qtbase
-      qt6.qtdeclarative
-    ];
-    cmakeFlags = [
-      "-DINSTALL_QMLDIR=lib/qt6/qml"
-    ];
-  };
-
+  version ? "0-unstable",
+}: let
   qtCombined = symlinkJoin {
     name = "qt6-combined";
     paths = [
@@ -58,13 +35,29 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "astra-airlock";
-  version = "2.1.0";
+  inherit version;
 
-  src = ./..;
+  src = lib.fileset.toSource {
+    root = ./..;
+    fileset = lib.fileset.unions [
+      ../Cargo.toml
+      ../Cargo.lock
+      ../shell.qml
+      ../crates
+      ../native
+      ../assets
+      ../components
+      ../modules
+      ../services
+      ../LICENSE
+    ];
+  };
 
   cargoLock = {
     lockFile = ../Cargo.lock;
   };
+
+  env.AIRLOCK_VERSION = version;
 
   nativeBuildInputs = [
     pkg-config
@@ -76,6 +69,8 @@ rustPlatform.buildRustPackage {
     qt6.qtbase
     qt6.qtdeclarative
     qt6.qtshadertools
+    qt6.qtwayland
+    m3shapes
   ];
 
   preBuild = ''
@@ -96,17 +91,15 @@ rustPlatform.buildRustPackage {
       assets/fonts/MaterialSymbolsRounded.ttf
   '';
 
-  postFixup = ''
-    wrapProgram $out/bin/astra-airlock \
-      --prefix PATH : ${lib.makeBinPath [ wlr-randr ]} \
-      --prefix QML2_IMPORT_PATH : "${m3shapesQml}/lib/qt6/qml" \
-      --prefix LD_LIBRARY_PATH : "${m3shapesQml}/lib/qt6/qml/M3Shapes"
-  '';
+  qtWrapperArgs = [
+    "--prefix" "PATH" ":" (lib.makeBinPath [ wlr-randr ])
+  ];
 
-  meta = with lib; {
+  meta = {
     description = "A Rust/Qt6 frontend for greetd matching Caelestia's M3 design";
     homepage = "https://github.com/AstraSuite/Airlock";
-    license = licenses.gpl3Only;
-    platforms = platforms.linux;
+    license = lib.licenses.gpl3Only;
+    platforms = lib.platforms.linux;
+    mainProgram = "astra-airlock";
   };
 }
