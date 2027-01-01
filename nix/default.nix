@@ -37,7 +37,21 @@ rustPlatform.buildRustPackage {
   pname = "astra-airlock";
   version = "2.1.0";
 
-  src = ./..;
+  src = lib.fileset.toSource {
+    root = ./..;
+    fileset = lib.fileset.unions [
+      ../Cargo.toml
+      ../Cargo.lock
+      ../shell.qml
+      ../crates
+      ../native
+      ../assets
+      ../components
+      ../modules
+      ../services
+      ../LICENSE
+    ];
+  };
 
   cargoLock = {
     lockFile = ../Cargo.lock;
