@@ -40,7 +40,7 @@
           qt6.qtdeclarative
           qt6.qtshadertools
           cage
-          greetd.greetd
+          greetd
         ];
       };
     });
