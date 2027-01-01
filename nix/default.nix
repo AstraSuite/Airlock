@@ -8,8 +8,8 @@
   symlinkJoin,
   writeShellScriptBin,
   material-symbols,
-}:
-let
+  version ? "0-unstable",
+}: let
   qtCombined = symlinkJoin {
     name = "qt6-combined";
     paths = [
@@ -35,7 +35,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "astra-airlock";
-  version = "2.1.0";
+  inherit version;
 
   src = lib.fileset.toSource {
     root = ./..;
@@ -57,6 +57,8 @@ rustPlatform.buildRustPackage {
     lockFile = ../Cargo.lock;
   };
 
+  env.AIRLOCK_VERSION = version;
+
   nativeBuildInputs = [
     pkg-config
     qt6.qtshadertools
@@ -67,6 +69,7 @@ rustPlatform.buildRustPackage {
     qt6.qtbase
     qt6.qtdeclarative
     qt6.qtshadertools
+    qt6.qtwayland
     m3shapes
   ];
 
@@ -92,10 +95,11 @@ rustPlatform.buildRustPackage {
     "--prefix" "PATH" ":" (lib.makeBinPath [ wlr-randr ])
   ];
 
-  meta = with lib; {
+  meta = {
     description = "A Rust/Qt6 frontend for greetd matching Caelestia's M3 design";
     homepage = "https://github.com/AstraSuite/Airlock";
-    license = licenses.gpl3Only;
-    platforms = platforms.linux;
+    license = lib.licenses.gpl3Only;
+    platforms = lib.platforms.linux;
+    mainProgram = "astra-airlock";
   };
 }
