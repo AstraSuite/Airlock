@@ -5,8 +5,8 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
     m3shapes = {
-      url = "github:soramanew/m3shapes/bdc327b29f95394a732baf3c9b19658ba23755b6";
-      flake = false;
+      url = "github:soramanew/m3shapes";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
@@ -24,7 +24,7 @@
 
     packages = forAllSystems (pkgs: rec {
       astra-airlock = pkgs.callPackage ./nix {
-        inherit (inputs) m3shapes;
+        m3shapes = inputs.m3shapes.packages.${pkgs.stdenv.hostPlatform.system}.default;
         inherit (pkgs) symlinkJoin writeShellScriptBin material-symbols;
       };
       default = astra-airlock;

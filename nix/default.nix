@@ -1,9 +1,6 @@
 {
   lib,
-  stdenv,
   rustPlatform,
-  cmake,
-  ninja,
   pkg-config,
   qt6,
   m3shapes,
@@ -13,26 +10,6 @@
   material-symbols,
 }:
 let
-  m3shapesQml = stdenv.mkDerivation {
-    pname = "m3shapes-qml";
-    version = "unstable";
-    src = m3shapes;
-
-    nativeBuildInputs = [
-      cmake
-      ninja
-      pkg-config
-      qt6.wrapQtAppsHook
-    ];
-    buildInputs = [
-      qt6.qtbase
-      qt6.qtdeclarative
-    ];
-    cmakeFlags = [
-      "-DINSTALL_QMLDIR=lib/qt6/qml"
-    ];
-  };
-
   qtCombined = symlinkJoin {
     name = "qt6-combined";
     paths = [
@@ -76,6 +53,7 @@ rustPlatform.buildRustPackage {
     qt6.qtbase
     qt6.qtdeclarative
     qt6.qtshadertools
+    m3shapes
   ];
 
   preBuild = ''
@@ -96,12 +74,9 @@ rustPlatform.buildRustPackage {
       assets/fonts/MaterialSymbolsRounded.ttf
   '';
 
-  postFixup = ''
-    wrapProgram $out/bin/astra-airlock \
-      --prefix PATH : ${lib.makeBinPath [ wlr-randr ]} \
-      --prefix QML2_IMPORT_PATH : "${m3shapesQml}/lib/qt6/qml" \
-      --prefix LD_LIBRARY_PATH : "${m3shapesQml}/lib/qt6/qml/M3Shapes"
-  '';
+  qtWrapperArgs = [
+    "--prefix" "PATH" ":" (lib.makeBinPath [ wlr-randr ])
+  ];
 
   meta = with lib; {
     description = "A Rust/Qt6 frontend for greetd matching Caelestia's M3 design";
